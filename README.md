@@ -2,11 +2,13 @@
 >
 > 原作和本项目源码均采用 MIT，保留原作者版权声明。本项目不代表原作者的官方 Windows 发行版。
 
-# dogsc
+# DogSC Windows MCP Beta 4
+
+本 Fork 提供 x64 便携预览版。解压后运行 Start-DogSC.cmd，详见 [MCP 使用说明](Windows/MCP-README.md)。应用内更新仍指向上游，请从本页手动下载。实体 Mac 工程与导出对照尚未完成。
 
 面向 Windows 的录屏与轻量编辑工具：录制屏幕、整理时间线，让鼠标跟随、自动缩放和背景设计一起参与成片。
 
-**[下载 Windows 体验版](https://github.com/adrian147258/dogsc/releases/tag/v0.1.0-windows-beta.3)** · [全部 Releases](https://github.com/adrian147258/dogsc/releases) · [反馈问题](https://github.com/adrian147258/dogsc/issues) · [DogSC 原作](https://github.com/laogou717/dogsc)
+**[下载 Windows 体验版](https://github.com/jinmuyanzuozuomubeishi/dogsc/releases/tag/v0.1.0-windows-beta.4)** · [全部 Releases](https://github.com/jinmuyanzuozuomubeishi/dogsc/releases) · [反馈问题](https://github.com/adrian147258/dogsc/issues) · [DogSC 原作](https://github.com/laogou717/dogsc)
 
 ![Windows 编辑器：中央预览、右侧布局设置和时间线](docs/windows/editor.png)
 
@@ -14,7 +16,7 @@
 
 Windows Beta 3 提供安装程序、应用内检查更新，并改进播放速度、导出和鼠标跟随。安装版的新录屏保存在“文档/DogSC/recordings”；原 ZIP 版目录和录屏不自动移动，请继续保留原视频和项目，避免项目的素材路径失效。
 
-1. 打开 [Release 下载页](https://github.com/adrian147258/dogsc/releases/tag/v0.1.0-windows-beta.3)，下载 **`dogsc-v0.1.0-windows-beta.3-setup-x64.exe`**。
+1. 打开 [Release 下载页](https://github.com/jinmuyanzuozuomubeishi/dogsc/releases/tag/v0.1.0-windows-beta.4)，下载 **`dogsc-v0.1.0-windows-beta.3-setup-x64.exe`**。
 2. 运行安装程序，完成安装后从开始菜单打开 dogsc。
 
 也可下载 `win-x64.zip` 便携版：完整解压到可写文件夹后运行 `Windows/bin/DogSC.Windows.exe` 或 `Start-DogSC.cmd`，保留整个文件夹结构。安装版启动时会检查更新，也可通过左上角项目菜单手动检查。已有 Beta 1／2 用户需要先手动下载安装新版，之后才能使用应用内升级。

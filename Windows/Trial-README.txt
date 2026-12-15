@@ -1,3 +1,7 @@
+﻿DogSC Windows MCP Beta 4 · 非官方预览版
+下载与源码 https://github.com/jinmuyanzuozuomubeishi/dogsc/releases/tag/v0.1.0-windows-beta.4
+请从此页面手动更新。应用内检查更新仍指向上游。MCP 配置见 MCP-README.md。实体 Mac 同工程对照尚未完成，请使用工程副本。
+
 DogSC Windows 体验版 · 录制优化、屏幕 3D 与暂停录制
 
 这是根据神烦老狗的 DogSC 二次创作的非官方 Windows 版本，当前还不完善。
@@ -59,3 +63,4 @@ ZIP 版：完整解压到可写文件夹，双击 Windows/bin/DogSC.Windows.exe�
 - 阿里巴巴普惠体及其声明位于 Resources/Fonts/，字体许可证保留原文。
 - FFmpeg/ffprobe 为 Gyan 的未修改构建，许可证和原始构建说明位于 Windows/tools/。
   构建、版本、上游源代码链接见 FFmpeg-README.txt；获取地址：https://www.gyan.dev/ffmpeg/builds/。
+

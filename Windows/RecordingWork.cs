@@ -31,11 +31,13 @@ namespace DogSC.Replica {
  public partial class Studio {
   bool recordingWorkSuspended;CancellationTokenSource previewWork,thumbnailWork;int thumbnailJobs,playbackJobs;
   public async Task SuspendForRecording(){recordingWorkSuspended=true;renderVersion++;if(previewWork!=null)previewWork.Cancel();if(thumbnailWork!=null)thumbnailWork.Cancel();Pause();while(rendering||thumbnailJobs>0||playbackJobs>0)await Task.Delay(16);}
-  public void ResumeAfterRecording(bool refresh=true){recordingWorkSuspended=false;if(refresh&&Doc!=null){RefreshPreview();if(thumbs.Count<8||Doc.Audio&&waveform==null)LoadThumbnails();}}
+  public void ResumeAfterRecording(bool refresh=true){recordingWorkSuspended=false;if(refresh&&Doc!=null){RefreshPreview();LoadThumbnails();}}
  }
  public partial class RecorderWindow {
   PointerCaptureSampler pointerSampler;bool fallbackPointerSampling,fallbackLeft,fallbackRight;
-  void StartPointerSampling(){StopPointerSampling();fallbackPointerSampling=false;pointerSampler=new PointerCaptureSampler(target,area,CaptureRate,segmentPointStart,take.CommittedSeconds,captureSession);timer.Interval=TimeSpan.FromMilliseconds(250);timer.Start();}
+  void StartPointerSampling(){StopPointerSampling();fallbackPointerSampling=false;
+   if(activeDeviceInput!=null){timer.Interval=TimeSpan.FromMilliseconds(250);timer.Start();return;}
+   pointerSampler=new PointerCaptureSampler(target,area,CaptureRate,segmentPointStart,take.CommittedSeconds,captureSession);timer.Interval=TimeSpan.FromMilliseconds(250);timer.Start();}
   void CheckPointerSampling(){if(pointerSampler!=null&&pointerSampler.Failure!=null){StopPointerSampling();fallbackPointerSampling=true;fallbackLeft=(Native.GetAsyncKeyState(1)&0x8000)!=0;fallbackRight=(Native.GetAsyncKeyState(2)&0x8000)!=0;timer.Interval=TimeSpan.FromMilliseconds(1000.0/Math.Min(60,CaptureRate));}if(!fallbackPointerSampling)return;if(target!=IntPtr.Zero){var origin=new Native.Point();if(ClientToScreen(target,ref origin)){area.X=origin.X;area.Y=origin.Y;}}bool l=(Native.GetAsyncKeyState(1)&0x8000)!=0,r=(Native.GetAsyncKeyState(2)&0x8000)!=0;var point=NativeCursor.Sample(area,take.Seconds,l&&!fallbackLeft||r&&!fallbackRight);point.Segment=segmentPointStart;points.Add(point);fallbackLeft=l;fallbackRight=r;}
   void StopPointerSampling(){if(pointerSampler==null)return;var sampler=pointerSampler;pointerSampler=null;var samples=sampler.Stop();points.AddRange(samples);try{if(sourcePath!=null)System.IO.File.AppendAllText(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(sourcePath),"pointer-performance.txt"),"Samples "+sampler.RawSamples+"; stored "+samples.Count+"; late "+sampler.LateSamples+"; "+sampler.Timing+"; "+(sampler.Failure==null?"OK":sampler.Failure.Message)+"\n");}catch{}finally{sampler.Dispose();}}
  }

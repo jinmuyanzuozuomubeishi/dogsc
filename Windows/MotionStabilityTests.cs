@@ -13,7 +13,42 @@ namespace DogSC.Replica {
   static PointerSample P(double t,double x,double y,int segment=0,bool visible=true,bool click=false){return new PointerSample {Time=t,X=x,Y=y,Segment=segment,Visible=visible,Click=click};}
   static double X(StableFollow f,double time){double x,y;Check(f.At(time,out x,out y),"Missing follow position");return x;}
   static StableFollow Linear(int fps){var p=new List<PointerSample>();for(int i=0;i<=fps;i++)p.Add(P(i/(double)fps,.3+.4*i/fps,.5));return new StableFollow(p);}
+  internal static void VerifyZoomHandoff(){
+   var doc=new EditDocument{Duration=4};
+   doc.Cuts.Add(new Cut{Start=0,End=4});
+   var left=new Zoom{Start=0,End=1.5,Scale=2,X=.35,Easing="linear"};
+   var right=new Zoom{Start=1.5,End=3,Scale=3,X=.65,Easing="linear"};
+   doc.Zooms.AddRange(new[]{left,right});
+   using(var motion=new MotionEvaluator(doc)){
+    Check(Math.Abs(motion.At(1.49999).Zoom-2)<1e-8&&Math.Abs(motion.At(1.5).Zoom-2)<1e-8,"Touching zooms reset to 1x");
+    var between=motion.At(1.85);
+    Check(Math.Abs(between.Zoom-2.5)<1e-8&&Math.Abs(between.X-.5)<1e-8,"Handoff does not interpolate focus and scale");
+    Check(Math.Abs(motion.At(3).Zoom-1)<1e-8,"Last zoom must return to 1x");
+    right.Start=1.6;
+    Check(motion.At(1.55).Zoom==1,"A gap between zooms must retain full frame");
+   }
+   left.ReturnAfterEnd=true;
+   right.ReturnAfterEnd=true;
+   right.Start=2;
+   right.End=4;
+   using(var motion=new MotionEvaluator(doc)){
+    Check(Math.Abs(motion.At(1.5).Zoom-2)<1e-8&&Math.Abs(motion.At(1.75).Zoom-1.5)<1e-8,
+     "Zoom return must begin at authored end and fit the gap");
+    Check(Math.Abs(motion.At(3.3).Zoom-3)<1e-8&&Math.Abs(motion.At(4).Zoom-1)<1e-8,
+     "Final zoom must reserve time to return before output ends");
+   }
+  }
+  internal static void VerifyZoomEasing(){
+   var zoom=new Zoom{Easing="custom",Curve=new ZoomCurve{X1=1.0/3,X2=2.0/3,Y1=0,Y2=0}};
+   Check(Math.Abs(MotionEvaluator.ZoomProgress(zoom,.5)-.125)<1e-6,"Custom zoom curve does not solve its time axis");
+   Check(MotionEvaluator.ZoomProgress(zoom,0)==0&&MotionEvaluator.ZoomProgress(zoom,1)==1,"Zoom curve endpoints changed");
+   zoom.Easing="quadratic";double mild=MotionEvaluator.ZoomProgress(zoom,.25);
+   zoom.Easing="quintic";double steep=MotionEvaluator.ZoomProgress(zoom,.25);
+   Check(steep<mild&&mild<.25,"Zoom easing presets do not have their expected acceleration");
+  }
   public static void Run(){string log=Path.Combine(Media.Root,"bin","motion-stability-results.txt");try{
+   VerifyZoomHandoff();
+   VerifyZoomEasing();
    var samples=new List<PointerSample>{P(0,.4,.5),P(.25,.4,.5),P(.5,.4,.5),P(.75,.6,.5),P(.766,.6,.5)};var follow=new StableFollow(samples);double before=X(follow,.749999),at=X(follow,.75),after=X(follow,.80);Check(Math.Abs(at-before)<.0001&&after>at&&after<.6,"Camera jumps at compressed stationary/moving transition");Check(X(follow,1.5)>.59,"Camera failed to catch up to pointer");
    var slow=Linear(30);var fast=Linear(90);foreach(double t in new[]{.15,.3,.5,.8,1.0,1.2})Check(Math.Abs(X(slow,t)-X(fast,t))<.003,"Camera motion depends on recording sample rate at "+t);
    var jitter=new List<PointerSample>();for(int i=0;i<180;i++)jitter.Add(P(i/60.0,.5+(i%2==0?.0007:-.0007),.5));var stable=new StableFollow(jitter);for(int i=0;i<180;i++)Check(Math.Abs(X(stable,i/60.0)-.5)<.002,"Tiny cursor jitter moved camera");

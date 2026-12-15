@@ -16,17 +16,45 @@ namespace DogSC.Replica {
  // Each pause closes the encoder, including microphone input. No paused frames or audio are retained.
  sealed class RecordingTake:IDisposable {
   [DllImport("user32.dll")]static extern bool GetClientRect(IntPtr hwnd,out RECT rect);
+  [DllImport("user32.dll")]internal static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint processId);
   [StructLayout(LayoutKind.Sequential)]struct RECT{public int Left,Top,Right,Bottom;}
-  readonly IntPtr target;readonly D.Rectangle area;readonly int fps;readonly string microphone,output;
+  readonly IntPtr target;readonly D.Rectangle area;readonly int fps;readonly string microphone,output,cameraInput,mainDeviceInput;readonly bool liveCameraPreview;
+  public string CameraPath {get;private set;}
+  public string SystemAudioPath {get;private set;}
+  readonly bool recordSystemAudio;
+  readonly uint audioProcessId;
+  SystemAudioCapture systemCapture;
+  readonly List<string> systemSegments=new List<string>();
   readonly List<string> segments=new List<string>();readonly StringBuilder diagnostics=new StringBuilder();
   int next;public CaptureSession Current {get;private set;}public double CommittedSeconds {get;private set;}public bool Recovered {get;private set;}
   public bool IsPaused {get{return Current==null;}}public string Backend {get;private set;}
   public double Seconds {get{return CommittedSeconds+(Current==null?0:Math.Max(0,Current.Clock.Elapsed.TotalSeconds-Current.StartupSeconds));}}
-  public RecordingTake(IntPtr target,D.Rectangle area,int fps,string microphone,string output){this.target=target;this.area=area;this.fps=fps;this.microphone=microphone;this.output=output;Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(output),"segments"));}
-  public async Task Resume(Action<string> status){if(Current!=null)throw new InvalidOperationException("录制正在进行。");if(target!=IntPtr.Zero&&segments.Count>0){RECT r;if(!GetClientRect(target,out r))throw new Exception("选定窗口已关闭，已录片段仍可停止保存。");int w=r.Right-r.Left,h=r.Bottom-r.Top;if(w-w%2!=area.Width||h-h%2!=area.Height)throw new Exception("选定窗口尺寸已改变。请恢复原尺寸后继续，或停止保存已录片段。");}string part=Path.Combine(Path.GetDirectoryName(output),"segments","segment"+(next++).ToString("000")+".mp4");Current=await CaptureEngine.Start(target,area,fps,microphone,part,status,true);Backend=Current.Backend;File.WriteAllText(Path.Combine(Path.GetDirectoryName(output),"capture-backend.txt"),Backend);}
-  public async Task Pause(){if(Current==null)return;var session=Current;string part=Path.Combine(Path.GetDirectoryName(output),"segments","segment"+(next-1).ToString("000")+".mp4");bool recovered=await CaptureEngine.Finish(session,part);session.Clock.Stop();var doc=await Task.Run(()=>StudioMedia.Import(part));
+  public RecordingTake(IntPtr target,D.Rectangle area,int fps,string microphone,string output,string cameraInput=null,bool recordSystemAudio=false,uint audioProcessId=0,bool liveCameraPreview=false,string mainDeviceInput=null){this.mainDeviceInput=mainDeviceInput;this.liveCameraPreview=liveCameraPreview;this.recordSystemAudio=recordSystemAudio;this.audioProcessId=audioProcessId;this.cameraInput=cameraInput;this.target=target;this.area=area;this.fps=fps;this.microphone=microphone;this.output=output;Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(output),"segments"));}
+  public async Task Resume(Action<string> status,Action<byte[],int> prompterSpeech=null){if(Current!=null)throw new InvalidOperationException("录制正在进行。");if(target!=IntPtr.Zero&&segments.Count>0){RECT r;if(!GetClientRect(target,out r))throw new Exception("选定窗口已关闭，已录片段仍可停止保存。");int w=r.Right-r.Left,h=r.Bottom-r.Top;if(w-w%2!=area.Width||h-h%2!=area.Height)throw new Exception("选定窗口尺寸已改变。请恢复原尺寸后继续，或停止保存已录片段。");}string part=Path.Combine(Path.GetDirectoryName(output),"segments","segment"+(next++).ToString("000")+".mp4");try {
+    if(audioProcessId!=0){
+     uint currentProcess;
+     if(GetWindowThreadProcessId(target,out currentProcess)==0||currentProcess!=audioProcessId)
+      throw new InvalidOperationException("选定窗口的应用已退出或改变。可停止保存已录片段。");
+    }
+    if(recordSystemAudio){
+     systemCapture=new SystemAudioCapture(Path.ChangeExtension(part,"loopback.wav"),audioProcessId);
+     await systemCapture.Ready;
+    }
+    Current=await CaptureEngine.Start(target,area,fps,microphone,part,status,true,cameraInput,liveCameraPreview,mainDeviceInput,prompterSpeech);
+   } catch { CloseSystemCapture();throw; }Backend=Current.Backend;File.WriteAllText(Path.Combine(Path.GetDirectoryName(output),"capture-backend.txt"),Backend);}
+  public async Task Pause(){if(Current==null)return;var session=Current;string part=Path.Combine(Path.GetDirectoryName(output),"segments","segment"+(next-1).ToString("000")+".mp4");Task audioStop=systemCapture==null?Task.FromResult(true):systemCapture.Finish();
+   bool recovered=await CaptureEngine.Finish(session,part);
+   await audioStop;session.Clock.Stop();var doc=await Task.Run(()=>StudioMedia.Import(part));
    if(segments.Count>0){var first=await Task.Run(()=>StudioMedia.Import(segments[0]));if(first.Width!=doc.Width||first.Height!=doc.Height||first.Audio!=doc.Audio||Math.Abs(first.FrameRate-doc.FrameRate)>.1)throw new Exception("录制片段格式发生变化。已保留所有片段，请停止后检查素材目录。");}
-   double seconds=await Task.Run(()=>VideoSeconds(part));diagnostics.AppendLine("Segment "+segments.Count+": "+session.Backend+"; "+seconds.ToString("F6",CultureInfo.InvariantCulture)+" seconds; frames "+session.Frames+"; duplicated "+session.Duplicated+"; dropped "+session.Dropped+"; CPU seconds "+session.CpuSeconds.ToString("F3",CultureInfo.InvariantCulture)+"; recovered "+recovered);segments.Add(part);CommittedSeconds+=seconds;Recovered|=recovered;Current=null;session.Process.Dispose();File.WriteAllText(Path.Combine(Path.GetDirectoryName(output),"capture-performance.txt"),diagnostics.ToString());
+   double seconds=await Task.Run(()=>VideoSeconds(part));
+   if(systemCapture!=null){
+    double offset=Math.Max(0,(session.LaunchTimestamp-systemCapture.StartTimestamp)/(double)Stopwatch.Frequency+session.StartupSeconds);
+    string audio=Path.ChangeExtension(part,"system.wav");
+    await Task.Run(()=>StudioMedia.Run("-v error -y -ss "+Media.N(offset)+" -i "+Media.Q(Path.ChangeExtension(part,"loopback.wav"))+" -af apad -t "+Media.N(seconds)+" -ac 2 -ar 48000 -c:a pcm_s16le "+Media.Q(audio),CancellationToken.None));
+    systemSegments.Add(audio);
+    CloseSystemCapture();
+   }
+   diagnostics.AppendLine("Segment "+segments.Count+": "+session.Backend+"; "+seconds.ToString("F6",CultureInfo.InvariantCulture)+" seconds; frames "+session.Frames+"; duplicated "+session.Duplicated+"; dropped "+session.Dropped+"; CPU seconds "+session.CpuSeconds.ToString("F3",CultureInfo.InvariantCulture)+"; recovered "+recovered);segments.Add(part);CommittedSeconds+=seconds;Recovered|=recovered;Current=null;session.Process.Dispose();File.WriteAllText(Path.Combine(Path.GetDirectoryName(output),"capture-performance.txt"),diagnostics.ToString());
   }
   public async Task Finish(){await Pause();if(segments.Count==0)throw new Exception("没有可保存的录制片段。");
    // A new output transaction leaves every committed segment available if concatenation is interrupted.
@@ -34,21 +62,44 @@ namespace DogSC.Replica {
    if(File.Exists(pending))File.Delete(pending);
    await Assemble(segments,pending,list);
    var doc=await Task.Run(()=>StudioMedia.Import(pending));if(Math.Abs(doc.Duration-CommittedSeconds)>Math.Max(.15,segments.Count*.05))throw new Exception("暂停片段合并时长异常，原始片段已保留。");if(File.Exists(output))throw new Exception("最终素材路径已存在，请检查录制目录。");File.Move(pending,output);
+   if(systemSegments.Count>0) {
+    string audio=Path.Combine(Path.GetDirectoryName(output),"system-audio.flac");
+    string listPath=Path.Combine(Path.GetDirectoryName(output),"system-audio.ffconcat");
+    File.WriteAllText(listPath,"ffconcat version 1.0\n"+string.Join("\n",systemSegments.Select(p=>"file '"+p.Replace('\\','/').Replace("'","'\\''")+"'")),new UTF8Encoding(false));
+    await Task.Run(()=>StudioMedia.Run("-v error -y -f concat -safe 0 -i "+Media.Q(listPath)+" -c:a flac "+Media.Q(audio),CancellationToken.None));
+    SystemAudioPath=audio;
+   }
+   if(cameraInput!=null) {
+    var cameraSegments=new List<string>();
+    foreach(string segment in segments) {
+     string camera=Path.ChangeExtension(segment,"camera.mp4");
+     await Task.Run(()=>{
+      double duration=VideoSeconds(segment);
+      StudioMedia.Run("-v error -y -i "+Media.Q(segment)+" -map 0:v:1 -vf tpad=stop_mode=clone:stop_duration="+Media.N(duration)+" -t "+Media.N(duration)+" -an -c:v libx264 -preset ultrafast -pix_fmt yuv420p "+Media.Q(camera),CancellationToken.None);
+     });
+     cameraSegments.Add(camera);
+    }
+    string cameraOutput=Path.Combine(Path.GetDirectoryName(output),"camera.mp4");
+    await Assemble(cameraSegments,cameraOutput,Path.Combine(Path.GetDirectoryName(output),"camera.ffconcat"));
+    CameraPath=cameraOutput;
+   }
   }
   internal static double VideoSeconds(string file){using(var p=Media.Start("ffprobe","-v error -select_streams v:0 -show_entries stream=duration -of default=noprint_wrappers=1:nokey=1 "+Media.Q(file),true)){var errors=p.StandardError.ReadToEndAsync();string text=p.StandardOutput.ReadToEnd();p.WaitForExit();double duration;if(p.ExitCode!=0||!double.TryParse(text.Trim(),NumberStyles.Float,CultureInfo.InvariantCulture,out duration)||!EditDocument.Finite(duration)||duration<=0)throw new Exception("无法读取录制片段的画面时长。"+errors.Result);return duration;}}
   internal static async Task Assemble(IList<string> files,string output,string list){var seconds=await Task.Run(()=>files.Select(VideoSeconds).ToArray());string entries="ffconcat version 1.0\n"+string.Join("\n",files.Select((p,i)=>"file '"+p.Replace('\\','/').Replace("'","'\\''")+"'\nduration "+Media.N(seconds[i])));File.WriteAllText(list,entries,new UTF8Encoding(false));
    // Explicit video durations exclude AAC padding from every pause boundary. Reconcile audio timestamps once.
    await Task.Run(()=>StudioMedia.Run("-v warning -y -f concat -safe 0 -i "+Media.Q(list)+" -map 0:v -map 0:a? -c:v copy -c:a aac -af aresample=async=1:first_pts=0 -t "+Media.N(seconds.Sum())+" -movflags +faststart "+Media.Q(output),CancellationToken.None));}
-  public void Dispose(){if(Current==null)return;var p=Current.Process;try{if(!p.HasExited)p.Kill();p.WaitForExit(3000);}catch{}p.Dispose();Current=null;}
+  void CloseSystemCapture(){if(systemCapture!=null){systemCapture.Dispose();systemCapture=null;}}
+  public void Dispose(){CloseSystemCapture();if(Current==null)return;var p=Current.Process;try{if(!p.HasExited)p.Kill();p.WaitForExit(3000);}catch{}p.Dispose();Current=null;}
  }
  public partial class RecorderWindow {
   RecordingTake take;System.Windows.Controls.Button pauseButton;int segmentPointStart;
-  void UpdatePauseButton(){bool paused=take!=null&&take.IsPaused;pauseButton.Visibility=take==null?Visibility.Collapsed:Visibility.Visible;pauseButton.IsEnabled=take!=null&&!busy;pauseButton.Content=UI.IconLabel(paused?"play":"pause",paused?"继续":"暂停",12);pauseButton.Background=UI.Brush(paused?"#DEF2E8":"#FFFFFF");pauseButton.BorderBrush=UI.Brush(paused?"#BDDDCD":"#E8EAEC");pauseButton.Foreground=UI.Brush(paused?"#315D48":"#343638");pauseButton.ToolTip=paused?"继续录制，暂停期间不计入视频":"暂停画面、麦克风与鼠标轨迹采集";if(state!=null)state.Foreground=UI.Brush(take!=null?"#5C6863":"#858A8E");}
-  void BeginSegment(){captureSession=take.Current;capture=captureSession.Process;watch=captureSession.Clock;segmentPointStart=points.Count;if(target!=IntPtr.Zero){Native.Point origin=new Native.Point();if(ClientToScreen(target,ref origin)){area.X=origin.X;area.Y=origin.Y;}}var p=NativeCursor.Sample(area,take.CommittedSeconds,false);p.Segment=segmentPointStart;points.Add(p);lastStatus=-1;StartPointerSampling();}
-  void CommitPointerSegment(){double end=take.CommittedSeconds;for(int i=segmentPointStart;i<points.Count;i++){points[i].Time=Math.Min(points[i].Time,Math.Max(0,end-.00001));points[i].Segment=segmentPointStart;}}
+  void UpdatePauseButton(){bool paused=take!=null&&take.IsPaused;bool marking=take!=null&&!paused&&!busy;markerButton.Visibility=take==null?Visibility.Collapsed:Visibility.Visible;markerButton.IsEnabled=marking;UpdateMarkerShortcut(marking);pauseButton.Visibility=take==null?Visibility.Collapsed:Visibility.Visible;pauseButton.IsEnabled=take!=null&&!busy;pauseButton.Content=UI.IconLabel(paused?"play":"pause",paused?"继续":"暂停",12);pauseButton.Background=UI.Brush(paused?"#DEF2E8":"#FFFFFF");pauseButton.BorderBrush=UI.Brush(paused?"#BDDDCD":"#E8EAEC");pauseButton.Foreground=UI.Brush(paused?"#315D48":"#343638");pauseButton.ToolTip=paused?"继续录制，暂停期间不计入视频":"暂停画面、麦克风与鼠标轨迹采集";if(state!=null)state.Foreground=UI.Brush(take!=null?"#5C6863":"#858A8E");}
+  void BeginSegment(){captureSession=take.Current;capture=captureSession.Process;BeginLiveCamera();watch=captureSession.Clock;segmentPointStart=points.Count;segmentMarkerStart=recordingMarkers.Count;if(activeDeviceInput==null&&target!=IntPtr.Zero){Native.Point origin=new Native.Point();if(ClientToScreen(target,ref origin)){area.X=origin.X;area.Y=origin.Y;}}if(activeDeviceInput==null){var p=NativeCursor.Sample(area,take.CommittedSeconds,false);p.Segment=segmentPointStart;points.Add(p);}
+   lastStatus=-1;StartPointerSampling();}
+  void CommitPointerSegment(){double end=take.CommittedSeconds;for(int i=segmentMarkerStart;i<recordingMarkers.Count;i++)recordingMarkers[i]=Math.Min(recordingMarkers[i],Math.Max(0,end-.00001));for(int i=segmentPointStart;i<points.Count;i++){points[i].Time=Math.Min(points[i].Time,Math.Max(0,end-.00001));points[i].Segment=segmentPointStart;}}
   async Task ChangePause(){if(take==null||busy)return;busy=true;timer.Stop();StopPointerSampling();start.IsEnabled=false;UpdatePauseButton();
-   try{if(!take.IsPaused){state.Text="正在暂停…";await take.Pause();CommitPointerSegment();capture=null;captureSession=null;state.Text="已暂停 · "+UI.Time(take.CommittedSeconds)+" · 点击继续或停止保存";}
-    else {state.Text="正在继续…";await take.Resume(message=>state.Text=message);BeginSegment();}}
+   try{if(!take.IsPaused){state.Text="正在暂停…";await take.Pause();if(studio.Memo.Panel!=null)studio.Memo.Panel.EndPrompterSpeech();CommitPointerSegment();EndLiveCamera();capture=null;captureSession=null;state.Text="已暂停 · "+UI.Time(take.CommittedSeconds)+" · 点击继续或停止保存";}
+    else {state.Text="正在继续…";await take.Resume(message=>state.Text=message,PrompterSpeechForSegment());BeginSegment();}}
    catch(Exception ex){state.Text=take.IsPaused?"继续失败 · 已录片段已保留，可停止保存":"暂停失败 · 请停止保存";if(!take.IsPaused){capture=take.Current.Process;captureSession=take.Current;StartPointerSampling();}if(testingCapture)throw;AppDialogs.Notice(this,take.IsPaused?"无法继续录制":"无法暂停录制",ex.Message+"\n素材目录："+Path.GetDirectoryName(sourcePath));}
    finally{busy=false;start.IsEnabled=true;UpdatePauseButton();}
   }
